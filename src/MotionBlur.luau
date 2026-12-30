@@ -2,12 +2,13 @@
 local Collection = game:GetService("CollectionService")
 local Blur = {}
 Blur.__index = Blur
--- Normalize each possible active count so reducing geometry preserves exposure.
+-- Newest first. A raised cosine fades to zero at the shutter boundary
+-- and its midpoint samples sum to one at every sample count.
 local weights = {}
 for count = 1,16 do
 	local window = table.create(count)
 	for i = 1,count do
-		window[i] = (1 + .45*math.cos(math.pi*(i-.5)/count))/count
+		window[i] = (1 + math.cos(math.pi*(i-.5)/count))/count
 	end
 	weights[count] = window
 end
@@ -405,9 +406,13 @@ local function nearer(a,b)
 	return a.distance < b.distance
 end
 
+local function span(size, axis)
+	return size:Dot(Vector3.new(math.abs(axis.X),math.abs(axis.Y),math.abs(axis.Z)))
+end
+
 -- A rod sweeping sideways projects to a strip. Measure travel across its
 -- silhouette, ignoring motion along the rod or directly toward the eye.
-local function stripAxis(size, now, past)
+local function stripProfile(size, now, past)
 	local length = math.max(size.X,size.Y,size.Z)
 	local axis = if length == size.X then Vector3.xAxis
 		elseif length == size.Y then Vector3.yAxis else Vector3.zAxis
@@ -415,10 +420,14 @@ local function stripAxis(size, now, past)
 	if cross.Magnitude > 1.5 or length < 4*cross.Magnitude then return nil end
 	local normal = now.Position:Cross(now:VectorToWorldSpace(axis))
 	local localNormal = now:VectorToObjectSpace(normal)
-	local width = cross:Dot(Vector3.new(math.abs(localNormal.X),math.abs(localNormal.Y),math.abs(localNormal.Z)))
+	local width = span(cross,localNormal)
 	local travelAcross = math.abs(normal:Dot(past.Position-now.Position))
-	if width <= 0 or travelAcross < 2*width then return nil end
-	return axis,length,width/travelAcross
+	if width <= 0 then return nil end
+	local widths = travelAcross/width
+	-- Narrow the sweep continuously as it emerges from the live silhouette.
+	-- Motion along the rod keeps the regular box sweep.
+	local u = math.min(1,widths)
+	return axis,length,u*u*(3-2*u),1/(1+widths)
 end
 
 -- When both transforms translate at constant velocity, their relative
@@ -490,6 +499,10 @@ function Blur:Draw(camera)
 		-- Keep solid objects opaque so trails behind them still fail depth tests.
 		local motion = strength*math.min(1,pixels/4)
 		local thickness = math.min(size.X,size.Y,size.Z)
+		local axis, length, blend, coverage
+		if sweep and thickness <= .75 then
+			axis,length,blend,coverage = stripProfile(size,now,poses[n])
+		end
 		local opacity
 		if sweep and entry.mode == "MotionBlurStatic" and thickness <= .75 then
 			local thin = thickness*focal/math.max(1,-now.Z)
@@ -500,14 +513,10 @@ function Blur:Draw(camera)
 		end
 		entry.opacity = opacity*strength
 		local alpha = .94*motion*opacity
-		local axis, length, coverage
-		if sweep and thickness <= .75 and pixels > 6 then
-			axis,length,coverage = stripAxis(size,now,poses[n])
-		end
 		local window = weights[count]
 		local interval = ages[n]/count
 		local segment, left = 1, now
-		local bounds = if sweep and not axis and n == 2 then sweptSize(size,now,poses[n],count) else size
+		local bounds = if sweep and blend ~= 1 and n == 2 then sweptSize(size,now,poses[n],count) else size
 		local step = (poses[n].Position-now.Position)/count
 		for i = 1,count do
 			local copy = entry.copies[i]
@@ -527,32 +536,44 @@ function Blur:Draw(camera)
 				if n > 2 then
 					local right
 					right,segment = sampleAt(poses,ages,segment,n,i*interval)
-					if not axis then bounds = sweptSize(size,left,right,1) end
+					if blend ~= 1 then bounds = sweptSize(size,left,right,1) end
 					step = right.Position-left.Position
 					-- At a change in velocity the time midpoint need not
 					-- bisect the space between our two sample boundaries.
 					center = left.Position+step*.5
 					left = right
 				end
-				local up = if axis then mid:VectorToWorldSpace(axis) else nil
-				local across = if up then step-up*step:Dot(up) else Vector3.zero
+				local d = mid:VectorToObjectSpace(step)
+				-- Remove axial motion in local space. Subtracting nearly
+				-- parallel world vectors can leave a spurious axial normal.
+				local across = if axis then d-axis*d:Dot(axis) else Vector3.zero
+				local mix = if axis then blend*math.clamp((across.Magnitude-.0001)/.001,0,1) else 0
 				local extent
-				if across.Magnitude > .001 then
+				local density = 1
+				if mix < 1 then
+					extent = bounds + Vector3.new(math.abs(d.X),math.abs(d.Y),math.abs(d.Z))
+					if entry.applied then
+						density = math.max(.25,math.min(size.X/extent.X,size.Y/extent.Y,size.Z/extent.Z))
+					end
+				end
+				if mix > 0 then
 					-- Adjacent slices share a boundary. Keeping the original
 					-- cross section here would double opacity at every seam.
 					local direction = across.Unit
-					mid = CFrame.fromMatrix(center,up:Cross(direction),up,direction)
-					extent = Vector3.new(.001,length+math.abs(step:Dot(up)),across.Magnitude)
-					-- Each pixel now sees one slice instead of a stack. Scale
-					-- its optical depth by the fraction of the path occupied.
-					weight *= math.min(1,coverage*count*.45)
-				else
-					local d = mid:VectorToObjectSpace(step)
-					extent = bounds + Vector3.new(math.abs(d.X),math.abs(d.Y),math.abs(d.Z))
-					if entry.applied then
-						weight *= math.max(.25,math.min(size.X/extent.X,size.Y/extent.Y,size.Z/extent.Z))
+					local normal = axis:Cross(direction)
+					local strip = Vector3.new(.001,length+math.abs(d:Dot(axis)),across.Magnitude)
+					if mix < 1 then
+						-- Express both shapes in the strip's axes before blending.
+						local box = Vector3.new(span(extent,normal),span(extent,axis),span(extent,direction))
+						strip = box:Lerp(strip,mix)
 					end
+					mid = CFrame.fromMatrix(center,mid:VectorToWorldSpace(normal),mid:VectorToWorldSpace(axis))
+					extent = strip
+					-- A strip pixel sees just one slice. Cancel the 1/count
+					-- normalization so changing the sample count keeps its tone.
+					density += (coverage*count*.45-density)*mix
 				end
+				weight *= density
 				if copy.Size ~= extent then copy.Size = extent end
 			elseif copy.Size ~= size then
 				copy.Size = size

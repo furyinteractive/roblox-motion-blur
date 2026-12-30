@@ -90,13 +90,17 @@ return function(Blur, root)
 	assert(part.LocalTransparencyModifier > .2)
 	local function checkStrip()
 		local edge = part.Position
+		local previous = 0
 		for i = 1,entry.visible do
 			local copy = entry.copies[i]
+			assert(copy.Transparency > previous, "older slices should be fainter")
+			previous = copy.Transparency
 			local half = copy.CFrame.ZVector*(copy.Size.Z*.5)
 			assert(copy.Size.X < .01, "thin sweep must not stack box silhouettes")
 			assert((copy.Position-half-edge).Magnitude < .001, "gap or overlap in post trail")
 			edge = copy.Position+half
 		end
+		assert(1-previous < .05*(1-first.Transparency), "tail fades almost completely")
 		assert((edge-entry.endpoint.Position).Magnitude < .001, "preserve shutter length")
 	end
 	checkStrip()
@@ -118,6 +122,38 @@ return function(Blur, root)
 	part.LocalTransparencyModifier = .45
 	blur:Reset()
 	assert(math.abs(part.LocalTransparencyModifier-.45) < .001, "respect external transparency changes")
+	-- Sweep across the former six-pixel and two-width cutoffs in both directions.
+	blur:SetSamples(8)
+	blur.maxClones = 8
+	blur.shutter = .01
+	part.LocalTransparencyModifier = 0
+	for _,direction in {1,-1} do
+		local previousWidth
+		for j = 1,48 do
+			blur:Reset()
+			local travel = (if direction == 1 then j else 49-j)*.02
+			step(0,0,0)
+			step(travel,0,0)
+			if entry.visible == 0 then continue end
+			local width = first.Size.X
+			if previousWidth then
+				assert(math.abs(width-previousWidth) < .04, "post width popped during transition")
+			end
+			previousWidth = width
+		end
+	end
+	-- A painted line receding along its own axis should stay on the ground.
+	blur:Reset()
+	part.Size = Vector3.new(.25,.03,10)
+	for i = 0,1 do
+		camera.CFrame = CFrame.new(0,6,-i)*CFrame.Angles(-.155,0,0)
+		part.CFrame = CFrame.new(6,0,-30)
+		blur:Step(.01,camera)
+	end
+	assert(entry.visible > 0 and first.Size.Y < .04 and first.Size.Z >= 10)
+	blur:Reset()
+	part.LocalTransparencyModifier = .45
+	part.Size = Vector3.new(.32,16,.32)
 	drive(12)
 	drive(13)
 	blur:Destroy()
