@@ -1,0 +1,16 @@
+{
+  "name": "roblox-motion-blur",
+  "tree": {
+    "$className": "DataModel",
+    "StarterPlayer": {
+      "StarterPlayerScripts": {
+        "Highway": {
+          "$path": "src/Highway.client.luau"
+        },
+        "MotionBlur": {
+          "$path": "src/MotionBlur.luau"
+        }
+      }
+    }
+  }
+}
