@@ -2,7 +2,7 @@
 local Collection = game:GetService("CollectionService")
 local Blur = {}
 Blur.__index = Blur
--- Preserve the original four layers' combined opacity at every quality level.
+-- Reference blend for comparing the original camera-only effect.
 local exposure = 1 - .84 * .90 * .94 * .97
 local tags = {"MotionBlurExcluded", "MotionBlurFixed", "MotionBlurDynamic", "MotionBlurStatic"}
 
@@ -20,6 +20,7 @@ function Blur.new(playerGui, samples)
 	local self = setmetatable({
 		layers = {}, parts = {}, active = {}, connections = {}, history = {}, time = 0,
 		shutter = 0.016, radius = 105, strength = 1, enabled = true, dirty = true,
+		hybrid = true, ribbons = {},
 	}, Blur)
 	local gui = Instance.new("ScreenGui")
 	gui.Name = "MotionSamples"
@@ -28,6 +29,14 @@ function Blur.new(playerGui, samples)
 	gui.DisplayOrder = -10
 	gui.Parent = playerGui
 	self.gui = gui
+	local anchor = Instance.new("Part")
+	anchor.Name = "MotionRibbons"
+	anchor.Anchored = true
+	anchor.Transparency = 1
+	anchor.CanCollide, anchor.CanTouch, anchor.CanQuery = false, false, false
+	anchor.CFrame = CFrame.identity
+	anchor.Parent = workspace
+	self.anchor = anchor
 	self:SetSamples(samples or 12)
 	local function invalidate() self.dirty = true end
 	for _, tag in tags do
@@ -36,6 +45,115 @@ function Blur.new(playerGui, samples)
 		end
 	end
 	return self
+end
+
+-- Reuse the peak number of visible ribbons, independent of sample count.
+local function ribbonAt(self, index)
+	local ribbon = self.ribbons[index]
+	if ribbon then return ribbon end
+	local beam = Instance.new("Beam")
+	beam.Attachment0 = Instance.new("Attachment", self.anchor)
+	beam.Attachment1 = Instance.new("Attachment", self.anchor)
+	beam.FaceCamera = true
+	beam.LightInfluence = 0
+	beam.LightEmission = .45
+	beam.Segments = 6
+	beam.Parent = self.anchor
+	ribbon = {beam = beam}
+	self.ribbons[index] = ribbon
+	return ribbon
+end
+
+local fades = {}
+for i = 1, 16 do
+	local alpha = .58*i/16
+	fades[i] = NumberSequence.new({
+		NumberSequenceKeypoint.new(0,1-alpha),
+		NumberSequenceKeypoint.new(.4,1-alpha*.56),
+		NumberSequenceKeypoint.new(1,1),
+	})
+end
+
+local function streak(self, camera, part, center, previous, size, count, light)
+	local current = camera:WorldToViewportPoint(center)
+	local past = camera:WorldToViewportPoint(previous)
+	if current.Z < 1 or past.Z < 1 then return count end
+	local viewport = camera.ViewportSize
+	local delta = Vector2.new(past.X-current.X, past.Y-current.Y)
+	local pixels = delta.Magnitude
+	local cap = viewport.Y*.12
+	if pixels < 1.5 or current.X < -cap or current.X > viewport.X+cap
+		or current.Y < -cap or current.Y > viewport.Y+cap then return count end
+
+	-- Project the light's box onto the screen axis perpendicular to its motion.
+	local localCenter = camera.CFrame:PointToObjectSpace(center)
+	local normal2D = Vector3.new(-delta.Y,-delta.X,0)/pixels
+	local normal = camera.CFrame:VectorToWorldSpace(normal2D + Vector3.zAxis*(normal2D:Dot(localCenter)/current.Z))
+	local axis = part.CFrame:VectorToObjectSpace(normal)
+	local width = size:Dot(Vector3.new(math.abs(axis.X),math.abs(axis.Y),math.abs(axis.Z)))
+	local opacity = math.clamp((pixels-1.5)/10,0,1) * (if light then 1 else .42)
+	local level = math.ceil(opacity*16)
+	if level == 0 then return count end
+	-- Put both endpoints at the light's front depth. A trail going away
+	-- from the viewer would otherwise disappear inside the source vehicle.
+	local localPast = camera.CFrame:PointToObjectSpace(previous)
+	local depth = math.max(.5,current.Z-math.min(size.Magnitude*.5,1.5))
+	local head = localCenter*(depth/current.Z)
+	local tail = head:Lerp(localPast*(depth/past.Z),math.min(1,cap/pixels))
+	local ribbon = ribbonAt(self,count+1)
+	local beam = ribbon.beam
+	beam.Attachment0.Position = camera.CFrame:PointToWorldSpace(head)
+	beam.Attachment1.Position = camera.CFrame:PointToWorldSpace(tail)
+	beam.Width0 = width*depth/current.Z
+	beam.Width1 = beam.Width0*(if light then .78 else 1)
+	beam.LightEmission = if light then .45 else 0
+	if ribbon.color ~= part.Color then
+		ribbon.color = part.Color
+		beam.Color = ColorSequence.new(part.Color)
+	end
+	beam.Transparency = fades[level]
+	beam.Enabled = true
+	return count+1
+end
+
+local function drawRibbons(self, camera)
+	local count = 0
+	if self.gui.Enabled and self.hybrid then
+		local history = self.history
+		local a,b = history[1],history[2]
+		local t = math.clamp((self.time-self.shutter-a.time)/math.max(b.time-a.time,1e-6),0,1)
+		local reproject = camera.CFrame * a.pose:Lerp(b.pose,t):Inverse()
+		for part,entry in self.active do
+			if entry.mode == "MotionBlurFixed" or part.Transparency >= 1 then continue end
+			local light = part.Material == Enum.Material.Neon
+			if not light and not part:GetAttribute("MotionRibbon") then continue end
+			local previous = part.CFrame
+			if entry.mode == "MotionBlurDynamic" then
+				local from,to = a.moving[part],b.moving[part]
+				if not from or not to or (from.Position-part.Position).Magnitude > 40 then continue end
+				previous = from:Lerp(to,t)
+			end
+			-- Only the visible side of a vehicle's lamp should emit a trail.
+			local side = part:GetAttribute("StreakFacing")
+			if side then
+				local facing = part.CFrame.LookVector:Dot(camera.CFrame.Position-part.Position)
+				if (side == "Front") ~= (facing > 0) then continue end
+			end
+			-- Slice elongated emitters along their major axis. Each strip has
+			-- its own velocity, including rotation and perspective at the ends.
+			local size = part.Size
+			local span = if size.Y > size.X and size.Y > size.Z then Vector3.yAxis*size.Y
+				elseif size.X > size.Z then Vector3.xAxis*size.X else Vector3.zAxis*size.Z
+			local pieces = if span.Z > 0 then 1 else math.clamp(math.ceil(span.Magnitude/.8),1,12)
+			local slice = size-span+span/pieces
+			local pastPose = reproject*previous
+			for i = 1,pieces do
+				local offset = span*((i-.5)/pieces-.5)
+				count = streak(self,camera,part,part.CFrame*offset,pastPose*offset,slice,count,light)
+			end
+		end
+	end
+	for i = count+1,#self.ribbons do self.ribbons[i].beam.Enabled = false end
 end
 
 local function addLayer(self, i)
@@ -157,6 +275,7 @@ function Blur:Draw(camera)
 	local history = self.history
 	local pose = camera.CFrame
 	self.gui.Enabled = self.enabled and #history > 1
+	drawRibbons(self,camera)
 	if not self.gui.Enabled then return end
 
 	local duration = math.min(self.shutter, self.time - history[1].time)
@@ -168,10 +287,11 @@ function Blur:Draw(camera)
 	local motion = (delta.Position.Magnitude + math.abs(angle)*35)/frameTime
 	duration = math.min(duration, .24*self.samples/math.max(motion,1))
 	local remaining = 1
-	local opacity = exposure * math.clamp(self.strength,0,1)
+	local opacity = (if self.hybrid then .56 else exposure) * math.clamp(self.strength,0,1)
 	local j = #history
 	for i, layer in self.layers do
-		local weight = opacity * 2 * (self.samples + 1 - i) / (self.samples * (self.samples + 1))
+		local falloff = 2 * (self.samples + 1 - i) / (self.samples + 1)
+		local weight = opacity * (if self.hybrid then .65 + .35*falloff else falloff) / self.samples
 		layer.view.ImageTransparency = 1 - weight / remaining
 		remaining -= weight
 		local target = self.time - duration * (i-.5) / self.samples
@@ -205,6 +325,8 @@ function Blur:Destroy()
 		for _, copy in entry.copies do copy:Destroy() end
 	end
 	self.gui:Destroy()
+	self.anchor:Destroy()
+	table.clear(self.ribbons)
 	table.clear(self.active)
 	table.clear(self.parts)
 	table.clear(self.history)

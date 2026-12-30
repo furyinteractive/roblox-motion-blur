@@ -40,7 +40,7 @@ for z = 0, -length-240, -48 do
 		for dz = -16,16,16 do
 			block(road,v(.65,.06,2.6),cf(side*19,.04,z+dz),amber,neon)
 		end
-		block(road,v(.32,16,.32),cf(side*20,8,z),dark)
+		block(road,v(.32,16,.32),cf(side*20,8,z),dark):SetAttribute("MotionRibbon",true)
 		block(road,v(6,.28,.55),cf(side*17.2,16,z),dark)
 		block(road,v(3,.14,.45),cf(side*15.7,15.79,z),white,neon)
 		local rng = Random.new(312 + z % length + side)
@@ -74,7 +74,7 @@ local function vehicle(name, paint, hero)
 	body(v(5.15,.16,4),cf(0,3.23,.15),paint)
 	for _,s in {-1,1} do
 		body(v(5.3,.2,1.8),cf(0,2.72,s*2.86)*rot(s*.68,0,0),dark)
-		body(v(2.35,.24,.12),cf(s*1.78,1.8,-5.94),white,neon)
+		body(v(2.35,.24,.12),cf(s*1.78,1.8,-5.94),white,neon):SetAttribute("StreakFacing","Front")
 		for _,z in {-3.75,3.75} do
 			body(v(.65,2.05,2.05),cf(s*3.02,1.04,z),dark).Shape = Enum.PartType.Cylinder
 			body(v(.08,1.27,1.27),cf(s*3.36,1.04,z),steel).Shape = Enum.PartType.Cylinder
@@ -88,7 +88,7 @@ local function vehicle(name, paint, hero)
 	end
 	if hero then body(v(6.8,.15,1),cf(0,2.85,5.25),dark) end
 	body(v(6.15,.69,.14),cf(0,1.75,5.92),dark)
-	body(v(5.95,.17,.13),cf(0,1.84,6.01),rgb(255,24,9),neon)
+	body(v(5.95,.17,.13),cf(0,1.84,6.01),rgb(255,24,9),neon):SetAttribute("StreakFacing","Rear")
 	body(v(1.38,.42,.12),cf(0,1.31,6.04),white)
 	return m
 end
@@ -241,8 +241,11 @@ end
 Input.InputBegan:Connect(function(input, consumed)
 	if consumed or not driver then return end
 	local key = input.KeyCode
-	if frozen and key ~= Enum.KeyCode.P and key ~= Enum.KeyCode.B and key ~= Enum.KeyCode.N then return end
-	if key == Enum.KeyCode.B then
+	if frozen and key ~= Enum.KeyCode.P and key ~= Enum.KeyCode.B and key ~= Enum.KeyCode.N and key ~= Enum.KeyCode.H then return end
+	if key == Enum.KeyCode.H then
+		blur.hybrid = not blur.hybrid
+		if frozen then blur:Draw(camera) end
+	elseif key == Enum.KeyCode.B then
 		blur.enabled = not blur.enabled
 		if frozen then blur:Draw(camera) end
 	elseif key == Enum.KeyCode.P then
@@ -263,7 +266,7 @@ Input.InputBegan:Connect(function(input, consumed)
 	elseif key == Enum.KeyCode.T then
 		index = index % #shutters + 1
 		blur.shutter = shutters[index]
-end
+	end
 end)
 RunService:BindToRenderStep("HighwayDemo",Enum.RenderPriority.Camera.Value+1,function(dt)
 	if not driver then
@@ -302,6 +305,6 @@ RunService:BindToRenderStep("HighwayDemo",Enum.RenderPriority.Camera.Value+1,fun
 		blur:Step(dt,camera)
 	end
 	local mode = if whipStart then "WHIP" elseif pan then "PAN" else "CHASE"
-	label.Text = string.format("%s   %d ms   %.0f studs/s   %.0f fps   %s%s\n[B] blur    [N] samples    [T] shutter    [P] freeze\n[WASD] drive  [R] reset  [V] whip  [C] pan  [Space] exit",
-		if blur.enabled then blur.samples.." SAMPLES" else "BLUR OFF",blur.shutter*1000,speed,fps,mode,if frozen then " / FROZEN" else "")
+	label.Text = string.format("%s   %d ms   %.0f studs/s   %.0f fps   %s%s\n[B] blur  [H] hybrid  [N] samples  [T] shutter  [P] freeze\n[WASD] drive  [R] reset  [V] whip  [C] pan  [Space] exit",
+		if blur.enabled then (if blur.hybrid then "HYBRID " else "CAMERAS ")..blur.samples else "BLUR OFF",blur.shutter*1000,speed,fps,mode,if frozen then " / FROZEN" else "")
 end)
