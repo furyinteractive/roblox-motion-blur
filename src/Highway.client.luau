@@ -9,11 +9,10 @@ local neon = Enum.Material.Neon
 local scene = Instance.new("Folder")
 scene.Name = "HighwayDemo"
 scene.Parent = workspace
-local function model(name, tag)
+local function model(name)
 	local m = Instance.new("Model")
 	m.Name = name
 	m.Parent = scene
-	m:AddTag("MotionBlur" .. tag)
 	return m
 end
 local function block(parent, size, pose, color, material)
@@ -26,8 +25,10 @@ local function block(parent, size, pose, color, material)
 	return p
 end
 
-local road = model("Expressway", "Static")
-local city = model("Skyline", "Excluded")
+local road = model("Expressway")
+road:AddTag("MotionBlurStatic")
+local city = model("Skyline")
+city:AddTag("MotionBlurExcluded")
 
 local length = 720
 for z = 0, -length-240, -48 do
@@ -40,7 +41,7 @@ for z = 0, -length-240, -48 do
 		for dz = -16,16,16 do
 			block(road,v(.65,.06,2.6),cf(side*19,.04,z+dz),amber,neon)
 		end
-		block(road,v(.32,16,.32),cf(side*20,8,z),dark):SetAttribute("MotionRibbon",true)
+		block(road,v(.32,16,.32),cf(side*20,8,z),dark)
 		block(road,v(6,.28,.55),cf(side*17.2,16,z),dark)
 		block(road,v(3,.14,.45),cf(side*15.7,15.79,z),white,neon)
 		local rng = Random.new(312 + z % length + side)
@@ -64,7 +65,8 @@ for z = 0, -length-240, -48 do
 end
 
 local function vehicle(name, paint, hero)
-	local m = model(name, hero and "Fixed" or "Dynamic")
+	local m = model(name)
+	m:AddTag("MotionBlurDynamic")
 	local function body(size, pose, color, material)
 		return block(m,size,pose,color,material)
 	end
@@ -93,8 +95,6 @@ local function vehicle(name, paint, hero)
 	return m
 end
 local car = vehicle("PlayerGT",rgb(238,51,21),true)
-car:RemoveTag("MotionBlurFixed")
-car:AddTag("MotionBlurDynamic")
 local traffic = {}
 for i,color in {white,amber,rgb(32,111,201),steel} do
 	traffic[i] = vehicle("Traffic"..i,color,false)
@@ -127,8 +127,9 @@ for i,m in traffic do
 	m:PivotTo(origin*cf(if i%2==0 then 12 else -12,1.55,-190*i))
 end
 local camera = workspace.CurrentCamera
-local blur = Blur.new(ui,8)
 local driver, previousFov
+local blur = Blur.new(ui,8)
+blur:SetOnFoot(true)
 local hud = Instance.new("ScreenGui")
 hud.Name = "HighwayControls"
 hud.ResetOnSpawn = false
@@ -189,17 +190,9 @@ local shutters = {0.008,0.016,0.032,0.064}
 local index = 2
 local whipStart
 local hidden = {}
-local function trackCharacter(character)
-	if not driver then character:AddTag("MotionBlurFixed") end
-	local function invalidate(child)
-		if child:IsA("BasePart") then blur.dirty = true end
-	end
-	character.DescendantAdded:Connect(invalidate)
-	character.DescendantRemoving:Connect(invalidate)
+player.CharacterAdded:Connect(function()
 	blur:Reset()
-end
-player.CharacterAdded:Connect(trackCharacter)
-if player.Character then trackCharacter(player.Character) end
+end)
 
 local function leave()
 	if not driver then return end
@@ -208,8 +201,7 @@ local function leave()
 	frozen = false
 	car:RemoveTag("MotionBlurFixed")
 	car:AddTag("MotionBlurDynamic")
-	if player.Character then player.Character:AddTag("MotionBlurFixed") end
-	blur:Reset()
+	blur:SetOnFoot(true)
 	hud.Enabled = false
 	camera = workspace.CurrentCamera
 	camera.CameraType = Enum.CameraType.Custom
@@ -229,10 +221,9 @@ seat:GetPropertyChangedSignal("Occupant"):Connect(function()
 	if not occupant then leave() return end
 	if occupant.Parent ~= player.Character or driver then return end
 	driver = occupant
-	occupant.Parent:RemoveTag("MotionBlurFixed")
 	car:RemoveTag("MotionBlurDynamic")
 	car:AddTag("MotionBlurFixed")
-	blur:Reset()
+	blur:SetOnFoot(false)
 	car.PrimaryPart.CanCollide = false
 	previousFov = workspace.CurrentCamera.FieldOfView
 	for _,part in occupant.Parent:GetDescendants() do
@@ -245,9 +236,8 @@ seat:GetPropertyChangedSignal("Occupant"):Connect(function()
 	orbit, speed, sent = 0, 0, -1
 	hud.Enabled = true
 end)
-player.CharacterRemoving:Connect(function(character)
+player.CharacterRemoving:Connect(function()
 	leave()
-	character:RemoveTag("MotionBlurFixed")
 	blur:Reset()
 end)
 local function smooth(t)
@@ -267,34 +257,33 @@ end
 Input.InputBegan:Connect(function(input, consumed)
 	if consumed then return end
 	local key = input.KeyCode
-	if not driver and key ~= Enum.KeyCode.B and key ~= Enum.KeyCode.H
-		and key ~= Enum.KeyCode.N and key ~= Enum.KeyCode.T then return end
-	if frozen and key ~= Enum.KeyCode.P and key ~= Enum.KeyCode.B and key ~= Enum.KeyCode.N and key ~= Enum.KeyCode.H then return end
-	if key == Enum.KeyCode.H then
-		blur.hybrid = not blur.hybrid
-		if frozen then blur:Draw(camera) end
-	elseif key == Enum.KeyCode.B then
+	if key == Enum.KeyCode.B then
 		blur.enabled = not blur.enabled
-		if frozen then blur:Draw(camera) end
+	elseif key == Enum.KeyCode.H then
+		blur.hybrid = not blur.hybrid
+	elseif key == Enum.KeyCode.N then
+		blur:SetSamples(blur.samples % 16 + 4)
+	elseif key == Enum.KeyCode.T and not frozen then
+		index = index % #shutters + 1
+		blur.shutter = shutters[index]
+	elseif not driver then
+		return
 	elseif key == Enum.KeyCode.P then
 		frozen = not frozen
 		sent = -1
 		sendControls(false)
+	elseif frozen then
+		return
 	elseif key == Enum.KeyCode.R then
 		sendControls(true)
-	elseif key == Enum.KeyCode.N then
-		blur:SetSamples(blur.samples % 16 + 4)
-		if frozen then blur:Draw(camera) end
 	elseif key == Enum.KeyCode.C then
 		pan = not pan
 		whipStart = nil
 	elseif key == Enum.KeyCode.V then
 		whipStart = if whipStart then nil else elapsed
 		pan = false
-	elseif key == Enum.KeyCode.T then
-		index = index % #shutters + 1
-		blur.shutter = shutters[index]
 	end
+	if frozen then blur:Draw(camera) end
 end)
 RunService:BindToRenderStep("HighwayDemo",Enum.RenderPriority.Camera.Value+1,function(dt)
 	local current = workspace.CurrentCamera
@@ -313,8 +302,6 @@ RunService:BindToRenderStep("HighwayDemo",Enum.RenderPriority.Camera.Value+1,fun
 	if not driver then
 		local pose = if seat.Occupant then vehiclePose() else seat.CFrame
 		car:PivotTo(pose*cf(0,.3,0))
-		-- Sample Roblox's regular camera after its update without taking control.
-		blur.strength = 1
 		blur:Step(dt,camera)
 		return
 	end
@@ -332,14 +319,11 @@ RunService:BindToRenderStep("HighwayDemo",Enum.RenderPriority.Camera.Value+1,fun
 		local chassis = pose*cf(0,.30,0)
 		car:PivotTo(chassis)
 		local target = if pan then math.sin(elapsed*1.5)*.48 else whipAngle()
-		local previous = orbit
 		orbit += (target-orbit)*(1-math.exp(-18*dt))
-		local rate = math.abs(orbit-previous)/math.max(dt,.001)
 		heldPose = chassis * rot(0,orbit,0)
 			* CFrame.lookAt(v(0,5.75,17),v(0,.45,-10)) * rot(0,0,-orbit*.045)
 		camera.CFrame = heldPose
 		camera.Focus = car:GetPivot()
-		blur.strength = 1/(1+rate*2.5)
 		blur:Step(dt,camera)
 	end
 	local mode = if whipStart then "WHIP" elseif pan then "PAN" else "CHASE"
