@@ -19,7 +19,7 @@ end
 function Blur.new(playerGui, samples)
 	local self = setmetatable({
 		layers = {}, parts = {}, active = {}, connections = {}, history = {}, time = 0,
-		shutter = 0.016, radius = 105, enabled = true, dirty = true,
+		shutter = 0.016, radius = 105, strength = 1, enabled = true, dirty = true,
 	}, Blur)
 	local gui = Instance.new("ScreenGui")
 	gui.Name = "MotionSamples"
@@ -122,13 +122,6 @@ function Blur:SetSamples(count)
 		self.layers[i].view:Destroy()
 		self.layers[i] = nil
 	end
-	-- Linear falloff, corrected for the coverage of the newer layers above.
-	local remaining = 1
-	for i, layer in self.layers do
-		local weight = exposure * 2 * (count + 1 - i) / (count * (count + 1))
-		layer.view.ImageTransparency = 1 - weight / remaining
-		remaining -= weight
-	end
 	if count > previous then
 		for part, entry in self.active do
 			entry.active = false
@@ -167,9 +160,21 @@ function Blur:Draw(camera)
 	if not self.gui.Enabled then return end
 
 	local duration = math.min(self.shutter, self.time - history[1].time)
+	local last = history[#history-1]
+	local delta = last.pose:ToObjectSpace(pose)
+	local _, angle = delta:ToAxisAngle()
+	local frameTime = math.max(self.time-last.time, .001)
+	-- Limit the gaps between samples as screen motion increases.
+	local motion = (delta.Position.Magnitude + math.abs(angle)*35)/frameTime
+	duration = math.min(duration, .24*self.samples/math.max(motion,1))
+	local remaining = 1
+	local opacity = exposure * math.clamp(self.strength,0,1)
 	local j = #history
 	for i, layer in self.layers do
-		local target = self.time - duration * i / self.samples
+		local weight = opacity * 2 * (self.samples + 1 - i) / (self.samples * (self.samples + 1))
+		layer.view.ImageTransparency = 1 - weight / remaining
+		remaining -= weight
+		local target = self.time - duration * (i-.5) / self.samples
 		while j > 2 and history[j-1].time > target do j -= 1 end
 		local a, b = history[j-1], history[j]
 		local t = math.clamp((target-a.time) / math.max(b.time-a.time, 1e-6), 0, 1)

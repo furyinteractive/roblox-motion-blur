@@ -37,17 +37,15 @@ for z = 0, -length-240, -48 do
 			block(road,v(.25,.03,10),cf(side*6,.02,z+dz),white)
 		end
 		block(road,v(.32,.03,48),cf(side*18,.02,z),amber)
-		block(road,v(1.4,2.4,48),cf(side*20,1.2,z),steel)
-		block(road,v(1.55,.22,48),cf(side*20,2.4,z),white)
-		for dz = -20,20,8 do
-			block(road,v(.12,.38,1.8),cf(side*19.25,1.65,z+dz),amber,neon)
+		for dz = -16,16,16 do
+			block(road,v(.65,.06,2.6),cf(side*19,.04,z+dz),amber,neon)
 		end
-		block(road,v(.32,16,.32),cf(side*20,10,z),dark)
-		block(road,v(6,.28,.55),cf(side*17.2,18,z),dark)
-		block(road,v(3,.14,.45),cf(side*15.7,17.79,z),white,neon)
+		block(road,v(.32,16,.32),cf(side*20,8,z),dark)
+		block(road,v(6,.28,.55),cf(side*17.2,16,z),dark)
+		block(road,v(3,.14,.45),cf(side*15.7,15.79,z),white,neon)
 		local rng = Random.new(312 + z % length + side)
 		local h = rng:NextInteger(12,86)
-		local x = side*rng:NextInteger(68,150)
+		local x = side*rng:NextInteger(1060,1130)
 		block(city,v(38,h+80,42),cf(x,h/2-40,z),rgb(86,109,134))
 		for y = 4,h,6 do
 			block(city,v(38.2,1.8,42.2),cf(x,y,z),rgb(147,178,199))
@@ -103,16 +101,28 @@ local plate = workspace:WaitForChild("Baseplate")
 local spawnPad = workspace:WaitForChild("SpawnLocation")
 local origin = cf(spawnPad.Position.X,plate.Position.Y+plate.Size.Y/2+.08,spawnPad.Position.Z-24)
 for _,m in {road,city} do m:PivotTo(origin*m:GetPivot()) end
-local parked = origin*cf(0,1.55,6)
-local seat = workspace:WaitForChild("HighwayDriverSeat")
-local function park()
-	car:PivotTo(parked)
-	car.PrimaryPart.CanCollide = true
-	for i,m in traffic do
-		m:PivotTo(origin*cf(if i%2==0 then 12 else -12,1.55,-55*i))
+-- Flush markers trace a large circuit on the open pad.
+for side = -1,1,2 do
+	for n = -720,720,32 do
+		for _,pose in {cf(side*720,0,n), cf(n,0,side*720)*rot(0,math.pi/2,0)} do
+			block(road,v(.65,.08,14),pose,white)
+			block(road,v(1.5,.08,5),pose*cf(side*14,0,0),amber,neon)
+		end
 	end
 end
+local seat = workspace:WaitForChild("HighwayDriverSeat")
+local controls = seat:WaitForChild("Controls")
+local snapshots = seat:WaitForChild("Motion")
+local bufferFrames = {}
+local function park()
+	table.clear(bufferFrames)
+	car:PivotTo(seat.CFrame*cf(0,.30,0))
+	car.PrimaryPart.CanCollide = true
+end
 park()
+for i,m in traffic do
+	m:PivotTo(origin*cf(if i%2==0 then 12 else -12,1.55,-190*i))
+end
 local camera = workspace.CurrentCamera
 local blur, driver, previousFov
 local hud = Instance.new("ScreenGui")
@@ -136,8 +146,41 @@ label.BorderSizePixel = 0
 label.Parent = hud
 Instance.new("UICorner",label)
 local heldPose = camera.CFrame
-local frozen, pan, speed = false, false, 170
-local distance, elapsed, fps = 0, 0, 60
+local frozen, pan, speed = false, false, 0
+local elapsed, fps, orbit = 0, 60, 0
+local gas, wheel, sent = 0, 0, 0
+local function sendControls(reset)
+	local function down(key)
+		return if not Input:GetFocusedTextBox() and Input:IsKeyDown(key) then 1 else 0
+	end
+	local g = down(Enum.KeyCode.W)-down(Enum.KeyCode.S)
+	local w = down(Enum.KeyCode.A)-down(Enum.KeyCode.D)
+	if reset or g ~= gas or w ~= wheel or os.clock()-sent > .2 then
+		gas, wheel, sent = g, w, os.clock()
+		controls:FireServer(gas,wheel,frozen,reset == true)
+	end
+end
+
+-- Interpolate timestamped server poses so the network cadence never sets
+-- the camera cadence. Extrapolate only briefly if a packet arrives late.
+snapshots.OnClientEvent:Connect(function(time, pose, velocity)
+	local prev = bufferFrames[#bufferFrames]
+	if prev and time <= prev.time then return end
+	if prev and (pose.Position-prev.pose.Position).Magnitude > 45 then table.clear(bufferFrames) end
+	table.insert(bufferFrames,{time=time,pose=pose,speed=velocity})
+	if #bufferFrames > 12 then table.remove(bufferFrames,1) end
+end)
+local function vehiclePose()
+	local time = workspace:GetServerTimeNow()-.065
+	while #bufferFrames > 1 and bufferFrames[2].time <= time do table.remove(bufferFrames,1) end
+	local a,b = bufferFrames[1],bufferFrames[2]
+	if not a then return seat.CFrame,0 end
+	if b then
+		local t = math.clamp((time-a.time)/(b.time-a.time),0,1)
+		return a.pose:Lerp(b.pose,t),a.speed+(b.speed-a.speed)*t
+	end
+	return a.pose*cf(0,0,-a.speed*math.clamp(time-a.time,0,.05)),a.speed
+end
 local shutters = {0.008,0.016,0.032,0.064}
 local index = 2
 local whipStart
@@ -176,8 +219,8 @@ seat:GetPropertyChangedSignal("Occupant"):Connect(function()
 		end
 	end
 	frozen, pan, whipStart = false, false, nil
-	distance, elapsed, speed, index = 0, 0, 170, 2
-	blur = Blur.new(ui)
+	orbit, elapsed, speed, index, sent = 0, 0, 0, 2, -1
+	blur = Blur.new(ui,8)
 	hud.Enabled = true
 end)
 player.CharacterRemoving:Connect(leave)
@@ -204,6 +247,10 @@ Input.InputBegan:Connect(function(input, consumed)
 		if frozen then blur:Draw(camera) end
 	elseif key == Enum.KeyCode.P then
 		frozen = not frozen
+		sent = -1
+		sendControls(false)
+	elseif key == Enum.KeyCode.R then
+		sendControls(true)
 	elseif key == Enum.KeyCode.N then
 		blur:SetSamples(blur.samples % 16 + 4)
 		if frozen then blur:Draw(camera) end
@@ -216,13 +263,16 @@ Input.InputBegan:Connect(function(input, consumed)
 	elseif key == Enum.KeyCode.T then
 		index = index % #shutters + 1
 		blur.shutter = shutters[index]
-	elseif key == Enum.KeyCode.W then speed = math.min(300,speed+25)
-	elseif key == Enum.KeyCode.S then speed = math.max(0,speed-25)
-	end
+end
 end)
 RunService:BindToRenderStep("HighwayDemo",Enum.RenderPriority.Camera.Value+1,function(dt)
-	if not driver then return end
+	if not driver then
+		local pose = if seat.Occupant then vehiclePose() else seat.CFrame
+		car:PivotTo(pose*cf(0,.3,0))
+		return
+	end
 	if driver.Health <= 0 or seat.Occupant ~= driver then leave() return end
+	sendControls(false)
 	fps += (1/math.max(dt,.001)-fps)*math.min(dt*3,1)
 	camera = workspace.CurrentCamera
 	camera.CameraType = Enum.CameraType.Scriptable
@@ -232,25 +282,26 @@ RunService:BindToRenderStep("HighwayDemo",Enum.RenderPriority.Camera.Value+1,fun
 		camera.Focus = car:GetPivot()
 	else
 		elapsed += dt
-		distance += dt*speed
-		local z = 6 - (distance % length)
-		local x = 2.5*math.sin(distance*.013)
-		car:PivotTo(origin*cf(x,1.55,z)*rot(0,-.032*math.cos(distance*.013),0))
+		local pose, velocity = vehiclePose()
+		speed = velocity
+		local chassis = pose*cf(0,.30,0)
+		car:PivotTo(chassis)
 		for i,m in traffic do
-			local offset = ((distance - elapsed*(if i%2==0 then 88 else 63) + (i-1)*102 + 105) % 420) - 160
-			m:PivotTo(origin*cf(if i%2==0 then 12 else -12,1.55,z+offset))
+			local z = -((elapsed*(if i%2==0 then 88 else 63) + 190*i) % 944)
+			m:PivotTo(origin*cf(if i%2==0 then 12 else -12,1.55,z))
 		end
-		local swing = if pan then math.sin(elapsed*2)*10 else 0
-		local eye = v(x*.8+swing,7.3,z+17)
-		local pivot = cf(x,2,z)
-		local angle = whipAngle()
-		heldPose = origin * pivot * rot(0,angle,0) * pivot:Inverse()
-			* CFrame.lookAt(eye,v(x,2,z-10)) * rot(0,0,-angle*.065)
+		local target = if pan then math.sin(elapsed*1.5)*.48 else whipAngle()
+		local previous = orbit
+		orbit += (target-orbit)*(1-math.exp(-18*dt))
+		local rate = math.abs(orbit-previous)/math.max(dt,.001)
+		heldPose = chassis * rot(0,orbit,0)
+			* CFrame.lookAt(v(0,5.75,17),v(0,.45,-10)) * rot(0,0,-orbit*.045)
 		camera.CFrame = heldPose
 		camera.Focus = car:GetPivot()
+		blur.strength = 1/(1+rate*2.5)
 		blur:Step(dt,camera)
 	end
 	local mode = if whipStart then "WHIP" elseif pan then "PAN" else "CHASE"
-	label.Text = string.format("%s   %d ms   %d studs/s   %.0f fps   %s%s\n[B] blur    [N] samples    [T] shutter    [P] freeze\n[V] whip    [C] pan    [W/S] speed    [Space] exit",
+	label.Text = string.format("%s   %d ms   %.0f studs/s   %.0f fps   %s%s\n[B] blur    [N] samples    [T] shutter    [P] freeze\n[WASD] drive  [R] reset  [V] whip  [C] pan  [Space] exit",
 		if blur.enabled then blur.samples.." SAMPLES" else "BLUR OFF",blur.shutter*1000,speed,fps,mode,if frozen then " / FROZEN" else "")
 end)
