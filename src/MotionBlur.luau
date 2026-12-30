@@ -405,6 +405,22 @@ local function nearer(a,b)
 	return a.distance < b.distance
 end
 
+-- A rod sweeping sideways projects to a strip. Measure travel across its
+-- silhouette, ignoring motion along the rod or directly toward the eye.
+local function stripAxis(size, now, past)
+	local length = math.max(size.X,size.Y,size.Z)
+	local axis = if length == size.X then Vector3.xAxis
+		elseif length == size.Y then Vector3.yAxis else Vector3.zAxis
+	local cross = size-axis*length
+	if cross.Magnitude > 1.5 or length < 4*cross.Magnitude then return nil end
+	local normal = now.Position:Cross(now:VectorToWorldSpace(axis))
+	local localNormal = now:VectorToObjectSpace(normal)
+	local width = cross:Dot(Vector3.new(math.abs(localNormal.X),math.abs(localNormal.Y),math.abs(localNormal.Z)))
+	local travelAcross = math.abs(normal:Dot(past.Position-now.Position))
+	if width <= 0 or travelAcross < 2*width then return nil end
+	return axis,length,width/travelAcross
+end
+
 -- When both transforms translate at constant velocity, their relative
 -- path is linear too. Keep every frame for turns and reversals.
 local function straightPath(history, part)
@@ -484,10 +500,14 @@ function Blur:Draw(camera)
 		end
 		entry.opacity = opacity*strength
 		local alpha = .94*motion*opacity
+		local axis, length, coverage
+		if sweep and thickness <= .75 and pixels > 6 then
+			axis,length,coverage = stripAxis(size,now,poses[n])
+		end
 		local window = weights[count]
 		local interval = ages[n]/count
 		local segment, left = 1, now
-		local bounds = if sweep and n == 2 then sweptSize(size,now,poses[n],count) else size
+		local bounds = if sweep and not axis and n == 2 then sweptSize(size,now,poses[n],count) else size
 		local step = (poses[n].Position-now.Position)/count
 		for i = 1,count do
 			local copy = entry.copies[i]
@@ -503,21 +523,37 @@ function Blur:Draw(camera)
 			end
 			local weight = window[i]
 			if sweep then
+				local center = mid.Position
 				if n > 2 then
 					local right
 					right,segment = sampleAt(poses,ages,segment,n,i*interval)
-					bounds = sweptSize(size,left,right,1)
+					if not axis then bounds = sweptSize(size,left,right,1) end
 					step = right.Position-left.Position
+					-- At a change in velocity the time midpoint need not
+					-- bisect the space between our two sample boundaries.
+					center = left.Position+step*.5
 					left = right
 				end
-				local d = mid:VectorToObjectSpace(step)
-				local extent = bounds + Vector3.new(math.abs(d.X),math.abs(d.Y),math.abs(d.Z))
-				if copy.Size ~= extent then copy.Size = extent end
-				-- A stretched post covers more pixels per slice. Compensate
-				-- for that overlap so narrow poles don't become solid walls.
-				if entry.applied then
-					weight *= math.max(.25,math.min(size.X/extent.X,size.Y/extent.Y,size.Z/extent.Z))
+				local up = if axis then mid:VectorToWorldSpace(axis) else nil
+				local across = if up then step-up*step:Dot(up) else Vector3.zero
+				local extent
+				if across.Magnitude > .001 then
+					-- Adjacent slices share a boundary. Keeping the original
+					-- cross section here would double opacity at every seam.
+					local direction = across.Unit
+					mid = CFrame.fromMatrix(center,up:Cross(direction),up,direction)
+					extent = Vector3.new(.001,length+math.abs(step:Dot(up)),across.Magnitude)
+					-- Each pixel now sees one slice instead of a stack. Scale
+					-- its optical depth by the fraction of the path occupied.
+					weight *= math.min(1,coverage*count*.45)
+				else
+					local d = mid:VectorToObjectSpace(step)
+					extent = bounds + Vector3.new(math.abs(d.X),math.abs(d.Y),math.abs(d.Z))
+					if entry.applied then
+						weight *= math.max(.25,math.min(size.X/extent.X,size.Y/extent.Y,size.Z/extent.Z))
+					end
 				end
+				if copy.Size ~= extent then copy.Size = extent end
 			elseif copy.Size ~= size then
 				copy.Size = size
 			end

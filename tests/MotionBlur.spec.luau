@@ -88,6 +88,22 @@ return function(Blur, root)
 	assert(long < -6, "long shutter should cover more than six studs of travel")
 	assert(first.Size.Z > part.Size.Z, "clones mode sweeps between samples")
 	assert(part.LocalTransparencyModifier > .2)
+	local function checkStrip()
+		local edge = part.Position
+		for i = 1,entry.visible do
+			local copy = entry.copies[i]
+			local half = copy.CFrame.ZVector*(copy.Size.Z*.5)
+			assert(copy.Size.X < .01, "thin sweep must not stack box silhouettes")
+			assert((copy.Position-half-edge).Magnitude < .001, "gap or overlap in post trail")
+			edge = copy.Position+half
+		end
+		assert((edge-entry.endpoint.Position).Magnitude < .001, "preserve shutter length")
+	end
+	checkStrip()
+	blur.hybrid = true
+	blur:Draw(camera)
+	checkStrip()
+	blur.hybrid = false
 	blur.shutter = .016
 	blur:Draw(camera)
 	assert(math.abs(entry.endpoint.Z-part.Position.Z) < math.abs(long)*.5)
