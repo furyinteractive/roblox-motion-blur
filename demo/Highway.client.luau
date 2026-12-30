@@ -334,6 +334,6 @@ RunService:BindToRenderStep("HighwayDemo",Enum.RenderPriority.Camera.Value+1,fun
 		blur:Step(dt,camera)
 	end
 	local mode = if whipStart then "WHIP" elseif pan then "PAN" else "CHASE"
-	label.Text = string.format("%s   %d ms   %.0f studs/s   %.0f fps   %s%s\n[B] blur  [H] hybrid  [N] samples  [T] shutter  [P] freeze\n[WASD] drive  [R] reset  [V] whip  [C] pan  [Space] exit",
-		if blur.enabled then (if blur.hybrid then "HYBRID " else "CAMERAS ")..blur.samples else "BLUR OFF",blur.shutter*1000,speed,fps,mode,if frozen then " / FROZEN" else "")
+	label.Text = string.format("%s   %d ms   %.0f studs/s   %.0f fps   %s%s\n[B] blur  [H] hybrid  [N] max samples  [T] shutter  [P] freeze\n[WASD] drive  [R] reset  [V] whip  [C] pan  [Space] exit",
+		if blur.enabled then (if blur.hybrid then "HYBRID " else "CLONES ")..blur.samples else "BLUR OFF",blur.shutter*1000,speed,fps,mode,if frozen then " / FROZEN" else "")
 end)
