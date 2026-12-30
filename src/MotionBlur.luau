@@ -2,7 +2,8 @@
 local Collection = game:GetService("CollectionService")
 local Blur = {}
 Blur.__index = Blur
-local weights = {0.16, 0.10, 0.06, 0.03}
+-- Preserve the original four layers' combined opacity at every quality level.
+local exposure = 1 - .84 * .90 * .94 * .97
 local tags = {"MotionBlurExcluded", "MotionBlurFixed", "MotionBlurDynamic", "MotionBlurStatic"}
 
 local function modeOf(part)
@@ -15,7 +16,7 @@ local function modeOf(part)
 	end
 end
 
-function Blur.new(playerGui)
+function Blur.new(playerGui, samples)
 	local self = setmetatable({
 		layers = {}, parts = {}, active = {}, connections = {}, history = {}, time = 0,
 		shutter = 0.016, radius = 105, enabled = true, dirty = true,
@@ -27,22 +28,7 @@ function Blur.new(playerGui)
 	gui.DisplayOrder = -10
 	gui.Parent = playerGui
 	self.gui = gui
-	for i, weight in weights do
-		local view = Instance.new("ViewportFrame")
-		view.Name = "Sample" .. i
-		view.Size = UDim2.fromScale(1, 1)
-		view.BackgroundTransparency = 1
-		view.ImageTransparency = 1 - weight
-		view.ZIndex = #weights + 1 - i
-		view.Ambient = Color3.fromRGB(153, 157, 170)
-		view.LightColor = Color3.fromRGB(132, 128, 121)
-		view.LightDirection = -game.Lighting:GetSunDirection()
-		local camera = Instance.new("Camera")
-		camera.Parent = view
-		view.CurrentCamera = camera
-		view.Parent = gui
-		self.layers[i] = {view = view, camera = camera}
-	end
+	self:SetSamples(samples or 12)
 	local function invalidate() self.dirty = true end
 	for _, tag in tags do
 		for _, signal in {Collection:GetInstanceAddedSignal(tag), Collection:GetInstanceRemovedSignal(tag)} do
@@ -50,6 +36,23 @@ function Blur.new(playerGui)
 		end
 	end
 	return self
+end
+
+local function addLayer(self, i)
+	local view = Instance.new("ViewportFrame")
+	view.Name = "Sample" .. i
+	view.Size = UDim2.fromScale(1, 1)
+	view.BackgroundTransparency = 1
+	view.ZIndex = 17 - i
+	view.Ambient = Color3.fromRGB(153, 157, 170)
+	view.LightColor = Color3.fromRGB(132, 128, 121)
+	view.LightDirection = -game.Lighting:GetSunDirection()
+	local camera = Instance.new("Camera")
+	camera.CFrame = CFrame.identity
+	camera.Parent = view
+	view.CurrentCamera = camera
+	view.Parent = self.gui
+	self.layers[i] = {view = view, camera = camera}
 end
 
 function Blur:Refresh()
@@ -86,7 +89,8 @@ local function activate(self, part, entry, active)
 	if entry.active == active then return end
 	entry.active = active
 	self.active[part] = if active then entry else nil
-	for i, layer in self.layers do
+	for i = 1, self.samples do
+		local layer = self.layers[i]
 		local copy = entry.copies[i]
 		if active and not copy then
 			copy = part:Clone()
@@ -101,6 +105,35 @@ local function activate(self, part, entry, active)
 			entry.copies[i] = copy
 		end
 		if copy then copy.Parent = active and layer.view or nil end
+	end
+end
+
+function Blur:SetSamples(count)
+	assert(count >= 1 and count <= 16 and count % 1 == 0, "Expected 1-16 samples")
+	local previous = self.samples or 0
+	self.samples = count
+	for i = previous + 1, count do addLayer(self, i) end
+	for i = previous, count + 1, -1 do
+		for _, entry in self.parts do
+			local copy = entry.copies[i]
+			if copy then copy:Destroy() end
+			entry.copies[i] = nil
+		end
+		self.layers[i].view:Destroy()
+		self.layers[i] = nil
+	end
+	-- Linear falloff, corrected for the coverage of the newer layers above.
+	local remaining = 1
+	for i, layer in self.layers do
+		local weight = exposure * 2 * (count + 1 - i) / (count * (count + 1))
+		layer.view.ImageTransparency = 1 - weight / remaining
+		remaining -= weight
+	end
+	if count > previous then
+		for part, entry in self.active do
+			entry.active = false
+			activate(self, part, entry, true)
+		end
 	end
 end
 
@@ -133,24 +166,29 @@ function Blur:Draw(camera)
 	self.gui.Enabled = self.enabled and #history > 1
 	if not self.gui.Enabled then return end
 
+	local duration = math.min(self.shutter, self.time - history[1].time)
+	local j = #history
 	for i, layer in self.layers do
-		local target = self.time - self.shutter * i / #self.layers
-		local j = #history
+		local target = self.time - duration * i / self.samples
 		while j > 2 and history[j-1].time > target do j -= 1 end
 		local a, b = history[j-1], history[j]
 		local t = math.clamp((target-a.time) / math.max(b.time-a.time, 1e-6), 0, 1)
 		local sample = a.pose:Lerp(b.pose, t)
-		layer.camera.CFrame = sample
 		layer.camera.FieldOfView = camera.FieldOfView
-		local compensate = sample * pose:Inverse()
+		-- Keep the viewport camera stationary. A delayed geometry update must
+		-- never combine last frame's car with this frame's highway translation.
+		local worldToSample = sample:Inverse()
 		for part, entry in self.active do
 			local copy = entry.copies[i]
 			if entry.mode == "MotionBlurFixed" then
-				copy.CFrame = compensate * part.CFrame
+				copy.CFrame = pose:ToObjectSpace(part.CFrame)
 			elseif entry.mode == "MotionBlurDynamic" then
 				local from, to = a.moving[part], b.moving[part]
-				copy.CFrame = if from and to and (from.Position-to.Position).Magnitude < 40
+				local historical = if from and to and (from.Position-to.Position).Magnitude < 40
 					then from:Lerp(to, t) else part.CFrame
+				copy.CFrame = worldToSample * historical
+			else
+				copy.CFrame = worldToSample * part.CFrame
 			end
 		end
 	end

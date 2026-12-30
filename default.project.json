@@ -2,6 +2,29 @@
   "name": "roblox-motion-blur",
   "tree": {
     "$className": "DataModel",
+    "Workspace": {
+      "Baseplate": {
+        "$className": "Part",
+        "$properties": {
+          "Anchored": true,
+          "Size": [2048, 16, 2048],
+          "Position": [0, -8, 0]
+        }
+      },
+      "SpawnLocation": {
+        "$className": "SpawnLocation",
+        "$properties": {
+          "Anchored": true,
+          "Size": [12, 1, 12],
+          "Position": [0, 0.5, 0]
+        }
+      }
+    },
+    "ServerScriptService": {
+      "HighwayEntry": {
+        "$path": "src/Entry.server.luau"
+      }
+    },
     "StarterPlayer": {
       "StarterPlayerScripts": {
         "Highway": {

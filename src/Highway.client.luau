@@ -29,8 +29,8 @@ end
 local road = model("Expressway", "Static")
 local city = model("Skyline", "Excluded")
 
-local length = 960
-for z = 144, -length-480, -48 do
+local length = 720
+for z = 0, -length-240, -48 do
 	block(road,v(42,1,48),cf(0,-0.5,z),rgb(58,64,74),Enum.Material.Asphalt)
 	for _, side in {-1,1} do
 		for _, dz in {-12,12} do
@@ -99,22 +99,33 @@ local traffic = {}
 for i,color in {white,amber,rgb(32,111,201),steel} do
 	traffic[i] = vehicle("Traffic"..i,color,false)
 end
-local origin = cf(0,500,0)
+local plate = workspace:WaitForChild("Baseplate")
+local spawnPad = workspace:WaitForChild("SpawnLocation")
+local origin = cf(spawnPad.Position.X,plate.Position.Y+plate.Size.Y/2+.08,spawnPad.Position.Z-24)
 for _,m in {road,city} do m:PivotTo(origin*m:GetPivot()) end
+local parked = origin*cf(0,1.55,6)
+local seat = workspace:WaitForChild("HighwayDriverSeat")
+local function park()
+	car:PivotTo(parked)
+	car.PrimaryPart.CanCollide = true
+	for i,m in traffic do
+		m:PivotTo(origin*cf(if i%2==0 then 12 else -12,1.55,-55*i))
+	end
+end
+park()
 local camera = workspace.CurrentCamera
-camera.CameraType = Enum.CameraType.Scriptable
-camera.FieldOfView = 67
-local blur = Blur.new(ui)
+local blur, driver, previousFov
 local hud = Instance.new("ScreenGui")
 hud.Name = "HighwayControls"
 hud.ResetOnSpawn = false
+hud.Enabled = false
 hud.Parent = ui
 local label = Instance.new("TextLabel")
 label.AnchorPoint = Vector2.new(.5,1)
 label.Position = UDim2.new(.5,0,1,-22)
-label.Size = UDim2.new(.94,0,0,52)
+label.Size = UDim2.new(.94,0,0,72)
 local constraint = Instance.new("UISizeConstraint")
-constraint.MaxSize = Vector2.new(580,52)
+constraint.MaxSize = Vector2.new(580,72)
 constraint.Parent = label
 label.Font = Enum.Font.Code
 label.TextSize = 15
@@ -129,16 +140,79 @@ local frozen, pan, speed = false, false, 170
 local distance, elapsed, fps = 0, 0, 60
 local shutters = {0.008,0.016,0.032,0.064}
 local index = 2
+local whipStart
+local hidden = {}
+local function leave()
+	if not driver then return end
+	local humanoid = driver
+	driver = nil
+	blur:Destroy()
+	blur = nil
+	hud.Enabled = false
+	camera = workspace.CurrentCamera
+	camera.CameraType = Enum.CameraType.Custom
+	camera.FieldOfView = previousFov
+	if humanoid.Parent and humanoid.Health > 0 then
+		camera.CameraSubject = humanoid
+	end
+	for part, value in hidden do
+		if part.Parent then part.LocalTransparencyModifier = value end
+	end
+	table.clear(hidden)
+	park()
+end
+
+seat:GetPropertyChangedSignal("Occupant"):Connect(function()
+	local occupant = seat.Occupant
+	if not occupant then leave() return end
+	if occupant.Parent ~= player.Character or driver then return end
+	driver = occupant
+	car.PrimaryPart.CanCollide = false
+	previousFov = workspace.CurrentCamera.FieldOfView
+	for _,part in occupant.Parent:GetDescendants() do
+		if part:IsA("BasePart") or part:IsA("Decal") then
+			hidden[part] = part.LocalTransparencyModifier
+			part.LocalTransparencyModifier = 1
+		end
+	end
+	frozen, pan, whipStart = false, false, nil
+	distance, elapsed, speed, index = 0, 0, 170, 2
+	blur = Blur.new(ui)
+	hud.Enabled = true
+end)
+player.CharacterRemoving:Connect(leave)
+local function smooth(t)
+	t = math.clamp(t, 0, 1)
+	return t*t*(3-2*t)
+end
+
+-- Sweep around the car, hold briefly, then ease back. Alternate sides.
+local function whipAngle()
+	if not whipStart then return 0 end
+	local age = elapsed - whipStart
+	local phase = age % 2
+	local side = if age % 4 < 2 then 1 else -1
+	return side * math.rad(65) * (smooth(phase/.24) - smooth((phase-.42)/.38))
+end
+
 Input.InputBegan:Connect(function(input, consumed)
-	if consumed then return end
+	if consumed or not driver then return end
 	local key = input.KeyCode
-	if frozen and key ~= Enum.KeyCode.P and key ~= Enum.KeyCode.B then return end
+	if frozen and key ~= Enum.KeyCode.P and key ~= Enum.KeyCode.B and key ~= Enum.KeyCode.N then return end
 	if key == Enum.KeyCode.B then
 		blur.enabled = not blur.enabled
 		if frozen then blur:Draw(camera) end
 	elseif key == Enum.KeyCode.P then
 		frozen = not frozen
-	elseif key == Enum.KeyCode.C then pan = not pan
+	elseif key == Enum.KeyCode.N then
+		blur:SetSamples(blur.samples % 16 + 4)
+		if frozen then blur:Draw(camera) end
+	elseif key == Enum.KeyCode.C then
+		pan = not pan
+		whipStart = nil
+	elseif key == Enum.KeyCode.V then
+		whipStart = if whipStart then nil else elapsed
+		pan = false
 	elseif key == Enum.KeyCode.T then
 		index = index % #shutters + 1
 		blur.shutter = shutters[index]
@@ -147,6 +221,8 @@ Input.InputBegan:Connect(function(input, consumed)
 	end
 end)
 RunService:BindToRenderStep("HighwayDemo",Enum.RenderPriority.Camera.Value+1,function(dt)
+	if not driver then return end
+	if driver.Health <= 0 or seat.Occupant ~= driver then leave() return end
 	fps += (1/math.max(dt,.001)-fps)*math.min(dt*3,1)
 	camera = workspace.CurrentCamera
 	camera.CameraType = Enum.CameraType.Scriptable
@@ -157,7 +233,7 @@ RunService:BindToRenderStep("HighwayDemo",Enum.RenderPriority.Camera.Value+1,fun
 	else
 		elapsed += dt
 		distance += dt*speed
-		local z = -(distance % length)
+		local z = 6 - (distance % length)
 		local x = 2.5*math.sin(distance*.013)
 		car:PivotTo(origin*cf(x,1.55,z)*rot(0,-.032*math.cos(distance*.013),0))
 		for i,m in traffic do
@@ -166,11 +242,15 @@ RunService:BindToRenderStep("HighwayDemo",Enum.RenderPriority.Camera.Value+1,fun
 		end
 		local swing = if pan then math.sin(elapsed*2)*10 else 0
 		local eye = v(x*.8+swing,7.3,z+17)
-		heldPose = origin*CFrame.lookAt(eye,v(x,2,z-10))
+		local pivot = cf(x,2,z)
+		local angle = whipAngle()
+		heldPose = origin * pivot * rot(0,angle,0) * pivot:Inverse()
+			* CFrame.lookAt(eye,v(x,2,z-10)) * rot(0,0,-angle*.065)
 		camera.CFrame = heldPose
 		camera.Focus = car:GetPivot()
 		blur:Step(dt,camera)
 	end
-	label.Text = string.format("%s    %d ms    %d studs/s    %.0f fps    %s\n[B] blur   [T] shutter   [W/S] speed   [C] pan   [P] freeze",
-		if blur.enabled then "4 SAMPLES" else "BLUR OFF",blur.shutter*1000,speed,fps,if frozen then "FROZEN" else "LIVE")
+	local mode = if whipStart then "WHIP" elseif pan then "PAN" else "CHASE"
+	label.Text = string.format("%s   %d ms   %d studs/s   %.0f fps   %s%s\n[B] blur    [N] samples    [T] shutter    [P] freeze\n[V] whip    [C] pan    [W/S] speed    [Space] exit",
+		if blur.enabled then blur.samples.." SAMPLES" else "BLUR OFF",blur.shutter*1000,speed,fps,mode,if frozen then " / FROZEN" else "")
 end)
