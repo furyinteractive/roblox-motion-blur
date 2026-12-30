@@ -128,8 +128,15 @@ for i,m in traffic do
 end
 local camera = workspace.CurrentCamera
 local driver, previousFov
-local blur = Blur.new(ui,8)
-blur:SetOnFoot(true)
+local blur = Blur.new(8)
+local function setDriving(driving)
+	if driving then
+		blur:SetTravelLimits(.019, .055)
+	else
+		blur:SetTravelLimits(.013, .038)
+	end
+end
+setDriving(false)
 local hud = Instance.new("ScreenGui")
 hud.Name = "HighwayControls"
 hud.ResetOnSpawn = false
@@ -201,7 +208,7 @@ local function leave()
 	frozen = false
 	car:RemoveTag("MotionBlurFixed")
 	car:AddTag("MotionBlurDynamic")
-	blur:SetOnFoot(true)
+	setDriving(false)
 	hud.Enabled = false
 	camera = workspace.CurrentCamera
 	camera.CameraType = Enum.CameraType.Custom
@@ -223,7 +230,7 @@ seat:GetPropertyChangedSignal("Occupant"):Connect(function()
 	driver = occupant
 	car:RemoveTag("MotionBlurDynamic")
 	car:AddTag("MotionBlurFixed")
-	blur:SetOnFoot(false)
+	setDriving(true)
 	car.PrimaryPart.CanCollide = false
 	previousFov = workspace.CurrentCamera.FieldOfView
 	for _,part in occupant.Parent:GetDescendants() do

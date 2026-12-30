@@ -1,0 +1,6 @@
+{
+  "name": "MotionBlur",
+  "tree": {
+    "$path": "src/MotionBlur.luau"
+  }
+}

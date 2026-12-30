@@ -1,4 +1,4 @@
--- Call Step after camera and vehicle updates. Tag a Model or BasePart.
+-- Client renderer. Call Step after camera and object updates.
 local Collection = game:GetService("CollectionService")
 local Blur = {}
 Blur.__index = Blur
@@ -16,11 +16,15 @@ local function modeOf(part)
 	end
 end
 
-function Blur.new(playerGui, samples)
+function Blur.new(samples, legacySamples)
+	-- Existing clients may still pass (playerGui, samples).
+	if typeof(samples) == "Instance" or legacySamples ~= nil then
+		samples = legacySamples
+	end
 	local self = setmetatable({
 		weights = {}, parts = {}, active = {}, connections = {}, history = {}, time = 0,
 		shutter = 0.016, radius = 105, strength = 1, enabled = true, dirty = true,
-		hybrid = true, ribbons = {},
+		hybrid = true, ribbons = {}, sampleLimit = .019, hybridLimit = .055,
 	}, Blur)
 	local folder = Instance.new("Folder")
 	folder.Name = "MotionSamples"
@@ -225,8 +229,10 @@ function Blur:Reset()
 	for _,ribbon in self.ribbons do ribbon.beam.Enabled = false end
 end
 
-function Blur:SetOnFoot(onFoot)
-	self.onFoot = onFoot
+-- Limits are fractions of the viewport height.
+function Blur:SetTravelLimits(sampleLimit, hybridLimit)
+	self.sampleLimit = sampleLimit
+	self.hybridLimit = hybridLimit
 	self:Reset()
 end
 
@@ -255,7 +261,7 @@ function Blur:Step(dt,camera)
 	self.time += dt
 	local frame = {time=self.time, pose=pose, fov=camera.FieldOfView, moving={}}
 	for part,entry in self.parts do
-		-- The original character and player car already write live depth.
+		-- Fixed objects already write live depth.
 		if entry.mode ~= "MotionBlurFixed" and part:IsDescendantOf(workspace)
 			and part.Transparency < 1 and (part.Position-pose.Position).Magnitude < entry.range then
 			self.active[part] = entry
@@ -327,9 +333,9 @@ function Blur:Draw(camera)
 	local view = pose:Inverse()
 	local viewport = camera.ViewportSize
 	local focal = viewport.Y/(2*math.tan(math.rad(camera.FieldOfView*.5)))
-	local budget = math.min(self.samples*1.65,viewport.Y*(if self.onFoot then .013 else .019))
+	local budget = math.min(self.samples*1.65,viewport.Y*self.sampleLimit)
 	if self.hybrid then
-		local reach = (if self.onFoot then .038 else .055) + .052*turn
+		local reach = self.hybridLimit + .052*turn
 		budget = math.min(self.samples*(6.5+6*turn),viewport.Y*reach)
 	end
 	local a,b = history[1],history[2]
@@ -352,7 +358,7 @@ function Blur:Draw(camera)
 		end
 		local now,past = view*current,oldView*old
 		local latest = lastView*recent
-		-- If the camera or traffic changed direction within the shutter,
+		-- If the camera or object changed direction within the shutter,
 		-- use the newest segment rather than leaving a trail on both sides.
 		if (past.Position-now.Position):Dot(latest.Position-now.Position) <= 0 then past = latest end
 		local pixels = travel(now,past,part.Size,focal,viewport)

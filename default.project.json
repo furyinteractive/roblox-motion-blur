@@ -22,13 +22,13 @@
     },
     "ServerScriptService": {
       "HighwayEntry": {
-        "$path": "src/Entry.server.luau"
+        "$path": "demo/Entry.server.luau"
       }
     },
     "StarterPlayer": {
       "StarterPlayerScripts": {
         "Highway": {
-          "$path": "src/Highway.client.luau"
+          "$path": "demo/Highway.client.luau"
         },
         "MotionBlur": {
           "$path": "src/MotionBlur.luau"
