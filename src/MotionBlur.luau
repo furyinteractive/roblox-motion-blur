@@ -248,6 +248,13 @@ function Blur:SetSamples(count)
 	end
 end
 
+-- Drop history across camera cuts without losing the user's settings or pool.
+function Blur:Reset()
+	table.clear(self.history)
+	self.gui.Enabled = false
+	for _, ribbon in self.ribbons do ribbon.beam.Enabled = false end
+end
+
 function Blur:Step(dt, camera)
 	if self.dirty then self:Refresh() end
 	local pose = camera.CFrame
@@ -306,6 +313,8 @@ function Blur:Draw(camera)
 		for part, entry in self.active do
 			local copy = entry.copies[i]
 			if entry.mode == "MotionBlurFixed" then
+				-- Respect the default camera's first-person character fade.
+				copy.LocalTransparencyModifier = part.LocalTransparencyModifier
 				copy.CFrame = pose:ToObjectSpace(part.CFrame)
 			elseif entry.mode == "MotionBlurDynamic" then
 				local from, to = a.moving[part], b.moving[part]
