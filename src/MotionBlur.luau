@@ -157,24 +157,6 @@ local function drawRibbons(self, camera)
 	for i = count+1,#self.ribbons do self.ribbons[i].beam.Enabled = false end
 end
 
--- Only undo a local fade if another camera/character script hasn't replaced it.
-local function restore(entry)
-	local part = entry.source
-	if entry.applied and part.LocalTransparencyModifier == entry.applied then
-		part.LocalTransparencyModifier = entry.original
-	end
-	entry.applied = nil
-end
-
-local function soften(part, entry, fade)
-	local modifier = part.LocalTransparencyModifier
-	if modifier ~= entry.applied then entry.original = modifier end
-	local opacity = (1-part.Transparency)*(1-entry.original)
-	part.LocalTransparencyModifier = entry.original + (1-entry.original)*fade
-	entry.applied = part.LocalTransparencyModifier
-	return opacity
-end
-
 function Blur:Refresh()
 	local found = {}
 	local function collect(part)
@@ -192,7 +174,6 @@ function Blur:Refresh()
 	end
 	for part, entry in self.parts do
 		if found[part] ~= entry.mode then
-			restore(entry)
 			for _, copy in entry.copies do copy:Destroy() end
 			self.parts[part] = nil
 			self.active[part] = nil
@@ -212,7 +193,6 @@ local function trim(entry, count)
 end
 
 local function hide(entry)
-	restore(entry)
 	trim(entry,0)
 	entry.endpoint = nil
 end
@@ -410,6 +390,11 @@ local function span(size, axis)
 	return size:Dot(Vector3.new(math.abs(axis.X),math.abs(axis.Y),math.abs(axis.Z)))
 end
 
+local function smoothStep(t)
+	t = math.clamp(t,0,1)
+	return t*t*(3-2*t)
+end
+
 -- A rod sweeping sideways projects to a strip. Measure travel across its
 -- silhouette, ignoring motion along the rod or directly toward the eye.
 local function stripProfile(size, now, past)
@@ -426,8 +411,7 @@ local function stripProfile(size, now, past)
 	local widths = travelAcross/width
 	-- Narrow the sweep continuously as it emerges from the live silhouette.
 	-- Motion along the rod keeps the regular box sweep.
-	local u = math.min(1,widths)
-	return axis,length,u*u*(3-2*u),1/(1+widths)
+	return axis,length,smoothStep(widths)
 end
 
 -- When both transforms translate at constant velocity, their relative
@@ -475,7 +459,8 @@ function Blur:Draw(camera)
 	end
 	-- Favor nearby silhouettes when the scene could exhaust the visible pool.
 	local remaining = self.maxClones
-	if #queue*self.samples > remaining then table.sort(queue,nearer) end
+	local constrained = #queue*self.samples > remaining
+	if constrained then table.sort(queue,nearer) end
 	for _,entry in queue do
 		if remaining < 1 then hide(entry) continue end
 		local part = entry.source
@@ -484,9 +469,8 @@ function Blur:Draw(camera)
 		local size = part.Size
 		local sweep = part:IsA("Part") and part.Shape == Enum.PartType.Block
 		local diameter = focal*size.Magnitude/math.max(1,-now.Z)
-		local samples = math.min(remaining,self.samples)
-		if diameter < 12 then samples = math.min(samples,4)
-		elseif diameter < 24 then samples = math.min(samples,8) end
+		-- Reduce detail one sample at a time as an object recedes.
+		local samples = math.min(remaining,self.samples,math.max(4,math.ceil(diameter/3)))
 		local limit = math.min(budget,samples*(if sweep then 20 else 3))
 		local linear = straight and (entry.mode ~= "MotionBlurDynamic" or straightPath(history,part))
 		local n,pixels = trace(self,part,entry,current,now,focal,viewport,limit,linear)
@@ -494,25 +478,19 @@ function Blur:Draw(camera)
 		entry.endpoint = pose*poses[n]
 		local desired = if sweep then math.min(pixels/1.5,4+pixels/3) else pixels/1.5
 		local count = math.min(samples,math.max(2,math.ceil(desired)))
+		-- Fade the trail before it reaches the tracking radius or pool limit.
+		local visibility = smoothStep((entry.range-entry.distance)/(.2*entry.range))
+		if constrained then
+			visibility *= smoothStep(remaining/(self.maxClones*.125))
+		end
 		remaining -= count
-		-- A fully opaque present-day edge hides the shutter behind it.
-		-- Keep solid objects opaque so trails behind them still fail depth tests.
-		local motion = strength*math.min(1,pixels/4)
-		local thickness = math.min(size.X,size.Y,size.Z)
-		local axis, length, blend, coverage
-		if sweep and thickness <= .75 then
-			axis,length,blend,coverage = stripProfile(size,now,poses[n])
-		end
-		local opacity
-		if sweep and entry.mode == "MotionBlurStatic" and thickness <= .75 then
-			local thin = thickness*focal/math.max(1,-now.Z)
-			opacity = soften(part,entry,.82*motion*math.min(1,pixels/math.max(6,thin*2)))
-		else
-			restore(entry)
-			opacity = (1-part.Transparency)*(1-part.LocalTransparencyModifier)
-		end
-		entry.opacity = opacity*strength
-		local alpha = .94*motion*opacity
+		-- The live part owns the depth buffer. Only its historical copies
+		-- are translucent, even on thin signs with opaque supports behind them.
+		entry.opacity = (1-part.Transparency)*(1-part.LocalTransparencyModifier)*strength*visibility
+		local alpha = .94*entry.opacity*math.clamp((pixels-.35)/3.65,0,1)
+		local thin = sweep and math.min(size.X,size.Y,size.Z) <= .75
+		local axis, length, blend
+		if thin then axis,length,blend = stripProfile(size,now,poses[n]) end
 		local window = weights[count]
 		local interval = ages[n]/count
 		local segment, left = 1, now
@@ -552,7 +530,7 @@ function Blur:Draw(camera)
 				local density = 1
 				if mix < 1 then
 					extent = bounds + Vector3.new(math.abs(d.X),math.abs(d.Y),math.abs(d.Z))
-					if entry.applied then
+					if thin and entry.mode == "MotionBlurStatic" then
 						density = math.max(.25,math.min(size.X/extent.X,size.Y/extent.Y,size.Z/extent.Z))
 					end
 				end
@@ -569,9 +547,10 @@ function Blur:Draw(camera)
 					end
 					mid = CFrame.fromMatrix(center,mid:VectorToWorldSpace(normal),mid:VectorToWorldSpace(axis))
 					extent = strip
-					-- A strip pixel sees just one slice. Cancel the 1/count
-					-- normalization so changing the sample count keeps its tone.
-					density += (coverage*count*.45-density)*mix
+					-- A strip pixel sees only one slice. Keep its leading edge
+					-- dark even on long sweeps, then taper toward the oldest pose.
+					local age = (i-.5)/count
+					density += (count*.32*(1-age)-density)*mix
 				end
 				weight *= density
 				if copy.Size ~= extent then copy.Size = extent end
@@ -590,7 +569,6 @@ end
 function Blur:Destroy()
 	for _,connection in self.connections do connection:Disconnect() end
 	for _,entry in self.parts do
-		restore(entry)
 		for _,copy in entry.copies do copy:Destroy() end
 	end
 	self.folder:Destroy()

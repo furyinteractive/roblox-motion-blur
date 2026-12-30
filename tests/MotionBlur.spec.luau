@@ -24,10 +24,11 @@ return function(Blur, root)
 	blur:Reset()
 	step(0,0,0)
 	step(0,.5,0)
-	assert(step(0,.5,.5) == 7, "two five-pixel segments")
+	local slices = step(0,.5,.5)
+	assert(slices == 6, "projected diameter limits the corner to six samples")
 	local first = entry.copies[1]
 	assert(math.abs(first.Position.X-.5) < .001, "follow the corner")
-	assert(math.abs(entry.copies[7].Position.Y) < .001)
+	assert(math.abs(entry.copies[slices].Position.Y) < .001)
 	assert(first.Anchored and not first.CanQuery and not first.CanTouch and not first.CanCollide)
 	local function transmission()
 		local value = 1
@@ -87,7 +88,7 @@ return function(Blur, root)
 	local long = entry.endpoint.Z-part.Position.Z
 	assert(long < -6, "long shutter should cover more than six studs of travel")
 	assert(first.Size.Z > part.Size.Z, "clones mode sweeps between samples")
-	assert(part.LocalTransparencyModifier > .2)
+	assert(math.abs(part.LocalTransparencyModifier-.2) < .001, "preserve existing local fades")
 	local function checkStrip()
 		local edge = part.Position
 		local previous = 0
@@ -104,9 +105,13 @@ return function(Blur, root)
 		assert((edge-entry.endpoint.Position).Magnitude < .001, "preserve shutter length")
 	end
 	checkStrip()
+	part.LocalTransparencyModifier = 0
 	blur.hybrid = true
 	blur:Draw(camera)
 	checkStrip()
+	assert(first.Transparency < .25, "long trails must retain a dark leading edge")
+	assert(part.Transparency == 0 and part.LocalTransparencyModifier == 0)
+	part.LocalTransparencyModifier = .2
 	blur.hybrid = false
 	blur.shutter = .016
 	blur:Draw(camera)
@@ -127,6 +132,26 @@ return function(Blur, root)
 	blur.maxClones = 8
 	blur.shutter = .01
 	part.LocalTransparencyModifier = 0
+	-- Follow a roadside post through the tracking boundary. The live post
+	-- must remain opaque even on the frame when the first clone appears.
+	local previousOpacity = 0
+	for z = 106,78,-1 do
+		camera.CFrame = CFrame.new(0,0,z)
+		part.CFrame = CFrame.new(20,0,0)
+		blur:Step(.01,camera)
+		assert(part.LocalTransparencyModifier == 0 and part.Transparency == 0)
+		local opacity = if entry.visible == 0 then 0 else 1-first.Transparency
+		assert(math.abs(opacity-previousOpacity) < .12, "trail popped at tracking boundary")
+		previousOpacity = opacity
+	end
+	assert(previousOpacity > .1, "tracking boundary test must reach visible blur")
+	-- The gantry panel must still occlude its support throughout the exposure.
+	blur:Reset()
+	part.Size = Vector3.new(17,4,.5)
+	step(0,0,0)
+	assert(step(2,0,0) > 0)
+	assert(part.LocalTransparencyModifier == 0 and part.Transparency == 0)
+	part.Size = Vector3.new(.32,16,.32)
 	for _,direction in {1,-1} do
 		local previousWidth
 		for j = 1,48 do
