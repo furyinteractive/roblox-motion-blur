@@ -2,14 +2,12 @@
 local Collection = game:GetService("CollectionService")
 local Blur = {}
 Blur.__index = Blur
--- Reference blend for comparing the original camera-only effect.
-local exposure = 1 - .84 * .90 * .94 * .97
 -- Normalize each possible active count so reducing geometry preserves exposure.
 local weights = {}
 for count = 1,16 do
 	local window = table.create(count)
 	for i = 1,count do
-		window[i] = (1 + math.cos(math.pi*(i-.5)/count))/count
+		window[i] = (1 + .45*math.cos(math.pi*(i-.5)/count))/count
 	end
 	weights[count] = window
 end
@@ -34,7 +32,8 @@ function Blur.new(samples, legacySamples)
 	local self = setmetatable({
 		poses = {}, ages = {}, parts = {}, active = {}, connections = {}, history = {}, time = 0,
 		shutter = 0.016, radius = 105, strength = 1, enabled = true, dirty = true,
-		hybrid = true, ribbons = {}, sampleLimit = .019, hybridLimit = .055,
+		hybrid = true, ribbons = {}, sampleLimit = .22, hybridLimit = .26,
+		queue = {}, maxClones = 1024,
 	}, Blur)
 	local folder = Instance.new("Folder")
 	folder.Name = "MotionSamples"
@@ -85,14 +84,14 @@ for i = 1, 16 do
 	})
 end
 
-local function streak(self, camera, part, center, previous, size, count, light)
+local function streak(self, camera, part, center, previous, size, count, light, entryOpacity)
 	local current = camera:WorldToViewportPoint(center)
 	local past = camera:WorldToViewportPoint(previous)
 	if current.Z < 1 or past.Z < 1 then return count end
 	local viewport = camera.ViewportSize
 	local delta = Vector2.new(past.X-current.X, past.Y-current.Y)
 	local pixels = delta.Magnitude
-	local cap = viewport.Y*.10
+	local cap = viewport.Y*self.hybridLimit
 	if pixels < 1.5 or current.X < -cap or current.X > viewport.X+cap
 		or current.Y < -cap or current.Y > viewport.Y+cap then return count end
 
@@ -102,7 +101,7 @@ local function streak(self, camera, part, center, previous, size, count, light)
 	local normal = camera.CFrame:VectorToWorldSpace(normal2D + Vector3.zAxis*(normal2D:Dot(localCenter)/current.Z))
 	local axis = part.CFrame:VectorToObjectSpace(normal)
 	local width = size:Dot(Vector3.new(math.abs(axis.X),math.abs(axis.Y),math.abs(axis.Z)))
-	local opacity = math.clamp((pixels-1.5)/10,0,1) * (if light then 1 else .42)
+	local opacity = math.clamp((pixels-1.5)/10,0,1) * (if light then 1 else .42) * entryOpacity
 	local level = math.ceil(opacity*16)
 	if level == 0 then return count end
 	-- Put both endpoints at the light's front depth. A trail going away
@@ -150,11 +149,29 @@ local function drawRibbons(self, camera)
 			local pastPose = entry.endpoint
 			for i = 1,pieces do
 				local offset = span*((i-.5)/pieces-.5)
-				count = streak(self,camera,part,part.CFrame*offset,pastPose*offset,slice,count,light)
+				count = streak(self,camera,part,part.CFrame*offset,pastPose*offset,slice,count,light,entry.opacity)
 			end
 		end
 	end
 	for i = count+1,#self.ribbons do self.ribbons[i].beam.Enabled = false end
+end
+
+-- Only undo a local fade if another camera/character script hasn't replaced it.
+local function restore(entry)
+	local part = entry.source
+	if entry.applied and part.LocalTransparencyModifier == entry.applied then
+		part.LocalTransparencyModifier = entry.original
+	end
+	entry.applied = nil
+end
+
+local function soften(part, entry, fade)
+	local modifier = part.LocalTransparencyModifier
+	if modifier ~= entry.applied then entry.original = modifier end
+	local opacity = (1-part.Transparency)*(1-entry.original)
+	part.LocalTransparencyModifier = entry.original + (1-entry.original)*fade
+	entry.applied = part.LocalTransparencyModifier
+	return opacity
 end
 
 function Blur:Refresh()
@@ -174,6 +191,7 @@ function Blur:Refresh()
 	end
 	for part, entry in self.parts do
 		if found[part] ~= entry.mode then
+			restore(entry)
 			for _, copy in entry.copies do copy:Destroy() end
 			self.parts[part] = nil
 			self.active[part] = nil
@@ -193,6 +211,7 @@ local function trim(entry, count)
 end
 
 local function hide(entry)
+	restore(entry)
 	trim(entry,0)
 	entry.endpoint = nil
 end
@@ -289,6 +308,7 @@ end
 -- Adjacent translucent boxes share the same boundary pose, including the
 -- rotating corners of thin lamp posts, lane markings and sign panels.
 local function sweptSize(size, now, endpoint, count)
+	if now.Rotation == endpoint.Rotation then return size end
 	local start = now:Lerp(endpoint,.5/count)
 	local halfStep = start:ToObjectSpace(now)
 	local r = halfStep.Rotation
@@ -332,14 +352,14 @@ end
 
 -- Walk backwards through synchronized camera and object frames. Bound the
 -- path length, not just the distance between the two ends of a turn.
-local function trace(self, part, entry, current, now, focal, viewport, limit)
+local function trace(self, part, entry, current, now, focal, viewport, limit, straight)
 	local history, poses, ages = self.history, self.poses, self.ages
 	local dynamic = entry.mode == "MotionBlurDynamic"
 	local size = part.Size
 	local n, pixels = 1, 0
 	poses[1], ages[1] = now, 0
 	local newer = current
-	for j = #history-1,1,-1 do
+	for j = if straight then 1 else #history-1,1,-1 do
 		local frame = history[j]
 		local old = current
 		if dynamic then
@@ -381,6 +401,29 @@ local function sampleAt(poses, ages, segment, n, age)
 	return poses[segment]:Lerp(poses[segment+1],t),segment
 end
 
+local function nearer(a,b)
+	return a.distance < b.distance
+end
+
+-- When both transforms translate at constant velocity, their relative
+-- path is linear too. Keep every frame for turns and reversals.
+local function straightPath(history, part)
+	local first, last = history[1], history[#history]
+	local a = if part then first.moving[part] else first.pose
+	local b = if part then last.moving[part] else last.pose
+	if not a or not b or a.Rotation ~= b.Rotation or last.time <= first.time then return false end
+	local velocity = (b.Position-a.Position)/(last.time-first.time)
+	for i = 2,#history-1 do
+		local frame = history[i]
+		local pose = if part then frame.moving[part] else frame.pose
+		local expected = a.Position+velocity*(frame.time-first.time)
+		if not pose or pose.Rotation ~= a.Rotation or (pose.Position-expected).Magnitude > .001 then
+			return false
+		end
+	end
+	return true
+end
+
 function Blur:Draw(camera)
 	local history = self.history
 	local turn = self.turn or 0
@@ -393,27 +436,57 @@ function Blur:Draw(camera)
 	local view = pose:Inverse()
 	local viewport = camera.ViewportSize
 	local focal = viewport.Y/(2*math.tan(math.rad(camera.FieldOfView*.5)))
-	local budget = math.min(self.samples*1.65,viewport.Y*self.sampleLimit)
-	if self.hybrid then
-		local reach = self.hybridLimit + .052*turn
-		budget = math.min(self.samples*(6.5+6*turn),viewport.Y*reach)
-	end
+	local reach = if self.hybrid then self.hybridLimit else self.sampleLimit
+	local budget = math.min(self.samples*(15+5*turn),viewport.Y*(reach+.052*turn))
 	local poses, ages = self.poses, self.ages
-	local strength = (if self.hybrid then .70 else exposure)*math.clamp(self.strength,0,1)
+	local strength = math.clamp(self.strength,0,1)
+	local straight = #history > 2 and straightPath(history)
+	local queue = self.queue
+	table.clear(queue)
 	for part,entry in self.active do
+		entry.source = part
+		entry.distance = (part.Position-pose.Position).Magnitude
+		table.insert(queue,entry)
+	end
+	-- Favor nearby silhouettes when the scene could exhaust the visible pool.
+	local remaining = self.maxClones
+	if #queue*self.samples > remaining then table.sort(queue,nearer) end
+	for _,entry in queue do
+		if remaining < 1 then hide(entry) continue end
+		local part = entry.source
 		local current = part.CFrame
 		local now = view*current
-		local sweep = self.hybrid and part:IsA("Part") and part.Shape == Enum.PartType.Block
-		local limit = if sweep then budget else math.min(budget,self.samples*2.25)
-		local n,pixels = trace(self,part,entry,current,now,focal,viewport,limit)
+		local size = part.Size
+		local sweep = part:IsA("Part") and part.Shape == Enum.PartType.Block
+		local diameter = focal*size.Magnitude/math.max(1,-now.Z)
+		local samples = math.min(remaining,self.samples)
+		if diameter < 12 then samples = math.min(samples,4)
+		elseif diameter < 24 then samples = math.min(samples,8) end
+		local limit = math.min(budget,samples*(if sweep then 20 else 3))
+		local linear = straight and (entry.mode ~= "MotionBlurDynamic" or straightPath(history,part))
+		local n,pixels = trace(self,part,entry,current,now,focal,viewport,limit,linear)
 		if pixels < .35 then hide(entry) continue end
 		entry.endpoint = pose*poses[n]
-		local alpha = strength*math.min(1,pixels/3)*(1-part.Transparency)*(1-part.LocalTransparencyModifier)
-		local count = math.min(self.samples,math.max(2,math.ceil(pixels/1.5)))
+		local desired = if sweep then math.min(pixels/1.5,4+pixels/3) else pixels/1.5
+		local count = math.min(samples,math.max(2,math.ceil(desired)))
+		remaining -= count
+		-- A fully opaque present-day edge hides the shutter behind it.
+		-- Keep solid objects opaque so trails behind them still fail depth tests.
+		local motion = strength*math.min(1,pixels/4)
+		local thickness = math.min(size.X,size.Y,size.Z)
+		local opacity
+		if sweep and entry.mode == "MotionBlurStatic" and thickness <= .75 then
+			local thin = thickness*focal/math.max(1,-now.Z)
+			opacity = soften(part,entry,.82*motion*math.min(1,pixels/math.max(6,thin*2)))
+		else
+			restore(entry)
+			opacity = (1-part.Transparency)*(1-part.LocalTransparencyModifier)
+		end
+		entry.opacity = opacity*strength
+		local alpha = .94*motion*opacity
 		local window = weights[count]
 		local interval = ages[n]/count
 		local segment, left = 1, now
-		local size = part.Size
 		local bounds = if sweep and n == 2 then sweptSize(size,now,poses[n],count) else size
 		local step = (poses[n].Position-now.Position)/count
 		for i = 1,count do
@@ -428,6 +501,7 @@ function Blur:Draw(camera)
 			else
 				mid,segment = sampleAt(poses,ages,segment,n,(i-.5)*interval)
 			end
+			local weight = window[i]
 			if sweep then
 				if n > 2 then
 					local right
@@ -437,12 +511,18 @@ function Blur:Draw(camera)
 					left = right
 				end
 				local d = mid:VectorToObjectSpace(step)
-				copy.Size = bounds + Vector3.new(math.abs(d.X),math.abs(d.Y),math.abs(d.Z))
+				local extent = bounds + Vector3.new(math.abs(d.X),math.abs(d.Y),math.abs(d.Z))
+				if copy.Size ~= extent then copy.Size = extent end
+				-- A stretched post covers more pixels per slice. Compensate
+				-- for that overlap so narrow poles don't become solid walls.
+				if entry.applied then
+					weight *= math.max(.25,math.min(size.X/extent.X,size.Y/extent.Y,size.Z/extent.Z))
+				end
 			elseif copy.Size ~= size then
 				copy.Size = size
 			end
 			copy.CFrame = pose*mid
-			copy.Transparency = (1-alpha)^window[i]
+			copy.Transparency = (1-alpha)^weight
 			if not copy.Parent then copy.Parent = self.folder end
 		end
 		trim(entry,count)
@@ -453,10 +533,12 @@ end
 function Blur:Destroy()
 	for _,connection in self.connections do connection:Disconnect() end
 	for _,entry in self.parts do
+		restore(entry)
 		for _,copy in entry.copies do copy:Destroy() end
 	end
 	self.folder:Destroy()
 	self.anchor:Destroy()
+	table.clear(self.queue)
 	table.clear(self.ribbons)
 	table.clear(self.active)
 	table.clear(self.parts)

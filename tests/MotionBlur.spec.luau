@@ -70,6 +70,41 @@ return function(Blur, root)
 	assert(first.Position.X > .4 and first.Size.X > 1)
 	part.LocalTransparencyModifier = 1
 	assert(step(.4,.6,0) == 0)
+	-- Reproduce the high-speed highway case with a thin roadside post.
+	blur:Reset()
+	blur.hybrid = false
+	blur:SetSamples(16)
+	blur.shutter = .064
+	entry.mode = "MotionBlurStatic"
+	part.Size = Vector3.new(.32,16,.32)
+	part.LocalTransparencyModifier = .2
+	local function drive(i)
+		camera.CFrame = CFrame.new(0,0,-155*i/137)
+		part.CFrame = CFrame.new(20,0,-30)
+		blur:Step(1/137,camera)
+	end
+	for i = 0,10 do drive(i) end
+	local long = entry.endpoint.Z-part.Position.Z
+	assert(long < -6, "long shutter should cover more than six studs of travel")
+	assert(first.Size.Z > part.Size.Z, "clones mode sweeps between samples")
+	assert(part.LocalTransparencyModifier > .2)
+	blur.shutter = .016
+	blur:Draw(camera)
+	assert(math.abs(entry.endpoint.Z-part.Position.Z) < math.abs(long)*.5)
+	blur.maxClones = 3
+	blur:Draw(camera)
+	assert(#blur.folder:GetChildren() == 3)
+	blur.enabled = false
+	blur:Draw(camera)
+	assert(math.abs(part.LocalTransparencyModifier-.2) < .001)
+	blur.enabled = true
+	drive(11)
+	part.LocalTransparencyModifier = .45
+	blur:Reset()
+	assert(math.abs(part.LocalTransparencyModifier-.45) < .001, "respect external transparency changes")
+	drive(12)
+	drive(13)
 	blur:Destroy()
+	assert(math.abs(part.LocalTransparencyModifier-.45) < .001)
 	part:Destroy()
 end

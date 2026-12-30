@@ -32,7 +32,7 @@ city:AddTag("MotionBlurExcluded")
 
 local length = 720
 for z = 0, -length-240, -48 do
-	block(road,v(42,1,48),cf(0,-0.5,z),rgb(58,64,74),Enum.Material.Asphalt)
+	block(road,v(42,1,48),cf(0,-0.5,z),rgb(58,64,74),Enum.Material.Asphalt):AddTag("MotionBlurExcluded")
 	for _, side in {-1,1} do
 		for _, dz in {-12,12} do
 			block(road,v(.25,.03,10),cf(side*6,.02,z+dz),white)
@@ -131,9 +131,9 @@ local driver, previousFov
 local blur = Blur.new(8)
 local function setDriving(driving)
 	if driving then
-		blur:SetTravelLimits(.019, .055)
+		blur:SetTravelLimits(.22, .26)
 	else
-		blur:SetTravelLimits(.013, .038)
+		blur:SetTravelLimits(.10, .14)
 	end
 end
 setDriving(false)
